@@ -2,7 +2,7 @@ import './styles.css';
 import { GameState, HexCoord, HexType } from './types';
 import { HexGridRenderer } from './hexGrid';
 import { createGame, getGame, extendMycelium, undoMove, resetGame, findPath } from './api';
-import { coordKey, findPathAStar, PixelCoord } from './hexUtils';
+import { coordKey, findPathAStar, PixelCoord, analyzeStrategy, StrategyResult, NutrientAnalysis } from './hexUtils';
 
 type MessageType = 'info' | 'success' | 'error';
 
@@ -21,6 +21,8 @@ export class FungiGame {
   private messageTimeout: any = null;
   private isProcessing = false;
   private previewPathCoord: HexCoord | null = null;
+  private highlightedNutrientId: string | null = null;
+  private strategyResult: StrategyResult | null = null;
 
   constructor() {
     const hexContainer = document.getElementById('hex-container')!;
@@ -68,6 +70,10 @@ export class FungiGame {
     if (this.gameState) {
       const statsSection = this.createStatsSection();
       this.ui.panelContainer.appendChild(statsSection);
+
+      this.strategyResult = analyzeStrategy(this.gameState);
+      const strategySection = this.createStrategySection();
+      this.ui.panelContainer.appendChild(strategySection);
 
       const controlsSection = this.createControlsSection();
       this.ui.panelContainer.appendChild(controlsSection);
@@ -156,6 +162,129 @@ export class FungiGame {
     section.appendChild(progressWrap);
 
     return section;
+  }
+
+  private createStrategySection(): HTMLElement {
+    const section = document.createElement('div');
+    section.className = 'strategy-section';
+
+    section.innerHTML = `<div class="section-title">📊 策略分析</div>`;
+
+    if (!this.strategyResult) return section;
+    const { nutrientAnalyses, recommendedTarget, recommendedDirection } = this.strategyResult;
+
+    if (nutrientAnalyses.length === 0) {
+      const doneMsg = document.createElement('div');
+      doneMsg.className = 'strategy-all-done';
+      doneMsg.textContent = '🎉 所有营养源已连接！';
+      section.appendChild(doneMsg);
+      return section;
+    }
+
+    if (recommendedTarget) {
+      const recCard = document.createElement('div');
+      recCard.className = 'strategy-recommend-card';
+      const isHighlighted = this.highlightedNutrientId === recommendedTarget.nutrientId;
+
+      recCard.innerHTML = `
+        <div class="strategy-recommend-title">
+          <span class="recommend-badge">🎯 优先推荐</span>
+          <span class="recommend-target-name">${this.getNutrientDisplayName(recommendedTarget.nutrientId)}</span>
+        </div>
+        <div class="strategy-recommend-stats">
+          <div class="recommend-stat">
+            <span class="recommend-stat-label">距离</span>
+            <span class="recommend-stat-value highlight">${recommendedTarget.distance} 步</span>
+          </div>
+          <div class="recommend-stat">
+            <span class="recommend-stat-label">第一步</span>
+            <span class="recommend-stat-value direction">${recommendedDirection}</span>
+          </div>
+          <div class="recommend-stat">
+            <span class="recommend-stat-label">坐标</span>
+            <span class="recommend-stat-value">(${recommendedTarget.coord.q}, ${recommendedTarget.coord.r})</span>
+          </div>
+        </div>
+      `;
+
+      recCard.addEventListener('click', () => this.toggleNutrientHighlight(recommendedTarget));
+      recCard.style.cursor = 'pointer';
+      if (isHighlighted) {
+        recCard.classList.add('highlighted');
+        this.hexGrid.showPathPreview(recommendedTarget.path);
+      }
+
+      section.appendChild(recCard);
+    }
+
+    const listTitle = document.createElement('div');
+    listTitle.className = 'strategy-list-title';
+    listTitle.textContent = '📋 所有未连接营养源（按距离排序）';
+    section.appendChild(listTitle);
+
+    const list = document.createElement('div');
+    list.className = 'strategy-list';
+
+    nutrientAnalyses.forEach((analysis, index) => {
+      const item = document.createElement('div');
+      item.className = 'strategy-list-item';
+      const isRecommended = index === 0;
+      const isHighlighted = this.highlightedNutrientId === analysis.nutrientId;
+
+      if (isHighlighted) item.classList.add('highlighted');
+      if (isRecommended) item.classList.add('is-recommended');
+
+      item.innerHTML = `
+        <div class="strategy-item-rank">
+          <span class="rank-badge ${isRecommended ? 'rank-1' : ''}">${index + 1}</span>
+        </div>
+        <div class="strategy-item-info">
+          <div class="strategy-item-name">
+            ${this.getNutrientDisplayName(analysis.nutrientId)}
+            ${isRecommended ? '<span class="mini-badge">推荐</span>' : ''}
+          </div>
+          <div class="strategy-item-meta">
+            <span>📍 (${analysis.coord.q}, ${analysis.coord.r})</span>
+          </div>
+        </div>
+        <div class="strategy-item-distance">
+          <div class="distance-label">距离</div>
+          <div class="distance-value ${analysis.distance <= 3 ? 'close' : analysis.distance <= 6 ? 'medium' : 'far'}">
+            ${analysis.distance} 步
+          </div>
+        </div>
+      `;
+
+      item.style.cursor = 'pointer';
+      item.addEventListener('click', () => this.toggleNutrientHighlight(analysis));
+      list.appendChild(item);
+    });
+
+    section.appendChild(list);
+
+    const tip = document.createElement('div');
+    tip.className = 'strategy-tip';
+    tip.innerHTML = '💡 <b>提示</b>：点击列表项可在地图上高亮显示路径';
+    section.appendChild(tip);
+
+    return section;
+  }
+
+  private getNutrientDisplayName(nutrientId: string): string {
+    const idx = nutrientId.split('_')[1];
+    const num = parseInt(idx, 10) + 1;
+    return `🪵 营养源 #${num}`;
+  }
+
+  private toggleNutrientHighlight(analysis: NutrientAnalysis): void {
+    if (this.highlightedNutrientId === analysis.nutrientId) {
+      this.highlightedNutrientId = null;
+      this.hexGrid.showPathPreview(null);
+    } else {
+      this.highlightedNutrientId = analysis.nutrientId;
+      this.hexGrid.showPathPreview(analysis.path);
+    }
+    this.renderPanel();
   }
 
   private createControlsSection(): HTMLElement {
@@ -291,6 +420,7 @@ export class FungiGame {
     try {
       this.gameState = await createGame(level);
       this.hexGrid.setGameState(this.gameState);
+      this.highlightedNutrientId = null;
       this.showMessage(`第 ${level} 关开始！连接所有腐木营养源`, 'success');
       this.renderPanel();
     } catch (e) {
@@ -319,6 +449,7 @@ export class FungiGame {
       this.hexGrid.setGameState(this.gameState);
       this.hexGrid.showPathPreview(null);
       this.previewPathCoord = null;
+      this.highlightedNutrientId = null;
 
       if (this.gameState.status === 'won') {
         this.showMessage('🎊 恭喜！成功连接所有营养源！', 'success');
@@ -393,6 +524,7 @@ export class FungiGame {
       this.gameState = await undoMove(this.gameState.id);
       this.hexGrid.setGameState(this.gameState);
       this.hexGrid.showPathPreview(null);
+      this.highlightedNutrientId = null;
       this.showMessage('↩️ 已撤销上一步', 'info');
       this.renderPanel();
     } catch (e) {
@@ -411,6 +543,7 @@ export class FungiGame {
       this.gameState = await resetGame(this.gameState.id);
       this.hexGrid.setGameState(this.gameState);
       this.hexGrid.showPathPreview(null);
+      this.highlightedNutrientId = null;
       this.showMessage('🔄 关卡已重置', 'info');
       this.renderPanel();
     } catch (e) {

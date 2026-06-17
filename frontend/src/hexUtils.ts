@@ -146,3 +146,122 @@ export function hexCornersPath(center: PixelCoord, size: number): string {
   const corners = hexCorners(center, size);
   return corners.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x} ${c.y}`).join(' ') + ' Z';
 }
+
+export interface NutrientAnalysis {
+  nutrientId: string;
+  coord: HexCoord;
+  distance: number;
+  path: HexCoord[];
+  firstStep: HexCoord | null;
+}
+
+export interface StrategyResult {
+  nutrientAnalyses: NutrientAnalysis[];
+  recommendedTarget: NutrientAnalysis | null;
+  recommendedFirstStep: HexCoord | null;
+  recommendedDirection: string;
+}
+
+const DIRECTION_NAMES: { dir: HexCoord; name: string }[] = [
+  { dir: { q: 1, r: 0 }, name: '东 →' },
+  { dir: { q: 1, r: -1 }, name: '东北 ↗' },
+  { dir: { q: 0, r: -1 }, name: '北 ↑' },
+  { dir: { q: -1, r: 0 }, name: '西 ←' },
+  { dir: { q: -1, r: 1 }, name: '西南 ↙' },
+  { dir: { q: 0, r: 1 }, name: '南 ↓' },
+];
+
+export function getDirectionName(from: HexCoord, to: HexCoord): string {
+  const dq = to.q - from.q;
+  const dr = to.r - from.r;
+  for (const { dir, name } of DIRECTION_NAMES) {
+    if (dir.q === dq && dir.r === dr) {
+      return name;
+    }
+  }
+  return '附近';
+}
+
+export function analyzeStrategy(
+  gameState: {
+    cells: Record<string, HexCell>;
+    myceliumCells: HexCoord[];
+    nutrients: string[];
+    connectedNutrients: string[];
+    gridRadius: number;
+  }
+): StrategyResult {
+  const { cells, myceliumCells, nutrients, connectedNutrients, gridRadius } = gameState;
+
+  const unconnectedIds = nutrients.filter((id) => !connectedNutrients.includes(id));
+
+  if (unconnectedIds.length === 0) {
+    return {
+      nutrientAnalyses: [],
+      recommendedTarget: null,
+      recommendedFirstStep: null,
+      recommendedDirection: '所有营养源已连接！',
+    };
+  }
+
+  const nutrientCells = Object.values(cells).filter(
+    (c) => c.nutrientId && unconnectedIds.includes(c.nutrientId)
+  );
+
+  const myceliumSet = new Set(myceliumCells.map(coordKey));
+
+  const analyses: NutrientAnalysis[] = [];
+
+  for (const nutrientCell of nutrientCells) {
+    if (!nutrientCell.nutrientId) continue;
+
+    let bestPath: HexCoord[] | null = null;
+    let bestDistance = Infinity;
+    let bestFromMycelium: HexCoord | null = null;
+
+    for (const myceliumCoord of myceliumCells) {
+      const path = findPathAStar(
+        myceliumCoord,
+        nutrientCell.coord,
+        cells,
+        gridRadius,
+        [HexType.POLLUTED]
+      );
+
+      if (path && path.length - 1 < bestDistance) {
+        bestDistance = path.length - 1;
+        bestPath = path;
+        bestFromMycelium = myceliumCoord;
+      }
+    }
+
+    if (bestPath && bestDistance < Infinity) {
+      const firstStep = bestPath.length >= 2 ? bestPath[1] : null;
+      analyses.push({
+        nutrientId: nutrientCell.nutrientId,
+        coord: nutrientCell.coord,
+        distance: bestDistance,
+        path: bestPath,
+        firstStep,
+      });
+    }
+  }
+
+  analyses.sort((a, b) => a.distance - b.distance);
+
+  const recommendedTarget = analyses.length > 0 ? analyses[0] : null;
+  const recommendedFirstStep = recommendedTarget?.firstStep ?? null;
+
+  let recommendedDirection = '暂无推荐';
+  if (recommendedTarget && recommendedFirstStep) {
+    const fromCoord = recommendedTarget.path[0];
+    recommendedDirection = getDirectionName(fromCoord, recommendedFirstStep);
+  }
+
+  return {
+    nutrientAnalyses: analyses,
+    recommendedTarget,
+    recommendedFirstStep,
+    recommendedDirection,
+  };
+}
